@@ -1017,6 +1017,8 @@
         '已跳过 IMAP': 'Skipped IMAP',
         '按关键词删邮件': 'Delete by Keyword',
         '清空邮件': 'Clear Emails',
+        '清空全部邮件': 'Clear All Emails',
+        '当前没有可清理的账号': 'No accounts available to clear',
         '按关键词删除邮件': 'Delete Emails by Keyword',
         '删除匹配邮件': 'Delete Matching Emails'
     };

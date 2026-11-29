@@ -525,7 +525,13 @@
                 <div class="form-group">
                     <label class="form-label">关键词</label>
                     <input type="text" class="form-input" id="batchPurgeKeywordInput" placeholder="例如：验证码、Amazon、Code">
-                    <div class="form-hint">将在选中邮箱的收件箱和垃圾箱中，删除主题或正文预览包含该关键词的邮件（永久删除，不可恢复）。IMAP 账号会自动跳过。</div>
+                    <div class="form-hint">将在邮箱的收件箱和垃圾箱中，删除主题或正文预览包含该关键词的邮件（永久删除，不可恢复）。IMAP 账号会自动跳过。</div>
+                </div>
+                <div class="form-group" style="margin-top:8px;">
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:0.86rem;">
+                        <input type="checkbox" id="batchPurgeKeywordAllScope">
+                        <span>对当前用户全部邮箱生效（不限于当前页勾选的账号）</span>
+                    </label>
                 </div>
             </div>
             <div class="modal-footer">

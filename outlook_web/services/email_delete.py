@@ -134,8 +134,8 @@ def collect_message_ids_for_purge(
     folders: List[str],
     keyword: Optional[str] = None,
     proxy_url: str = "",
-    page_size: int = 50,
-    max_messages: int = 2000,
+    page_size: int = 100,
+    max_messages: int = 10000,
 ) -> Tuple[List[str], Optional[Dict[str, Any]], Optional[str]]:
     """分页收集待删除邮件 ID。keyword 为空表示清空；匹配主题或正文预览（不区分大小写）。"""
     keyword_lower = (keyword or "").strip().lower()
@@ -197,7 +197,7 @@ def purge_account_emails(
     delete_emails_imap: Callable[[str, str, str, List[str], str], Dict[str, Any]],
     imap_server_new: str,
     imap_server_old: str,
-    max_messages: int = 2000,
+    max_messages: int = 10000,
 ) -> Dict[str, Any]:
     """对单个账号按关键词或清空方式删除邮件，返回汇总结果。"""
     message_ids, list_error, new_refresh_token = collect_message_ids_for_purge(

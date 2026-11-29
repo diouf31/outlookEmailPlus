@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from flask import jsonify, request
+from flask import Response, jsonify, request, stream_with_context
 
 from outlook_web import config
 from outlook_web.audit import log_audit
@@ -413,12 +415,14 @@ def api_delete_emails() -> Any:
 
 @login_required
 def api_purge_emails_batch() -> Any:
-    """按关键词或清空方式，批量删除选中账号中的邮件。"""
+    """按关键词或清空方式，多线程批量删除账号中的邮件（支持 selected / group / all 与 SSE 进度流）。"""
     data = request.json or {}
     raw_ids = data.get("account_ids") or []
     mode = str(data.get("mode") or "").strip().lower()
     keyword = str(data.get("keyword") or "").strip()
     folders_raw = data.get("folders") or ["inbox", "junkemail"]
+    scope = str(data.get("scope") or "selected").strip().lower()
+    use_stream = bool(data.get("stream", False))
 
     if mode not in {"keyword", "all"}:
         return build_error_response(
@@ -432,13 +436,18 @@ def api_purge_emails_batch() -> Any:
             "按关键词删除时必须提供 keyword",
             message_en="keyword is required for keyword mode",
         )
+    if scope not in {"selected", "group", "all"}:
+        return build_error_response(
+            "INVALID_PARAM",
+            "scope 必须是 selected、group 或 all",
+            message_en="scope must be selected, group or all",
+        )
 
     try:
-        account_ids = [int(x) for x in raw_ids]
+        max_workers = int(data.get("max_workers") or 16)
     except Exception:
-        return build_error_response("INVALID_PARAM", "account_ids 无效", message_en="Invalid account_ids")
-    if not account_ids:
-        return build_error_response("INVALID_PARAM", "请选择账号", message_en="No accounts selected")
+        max_workers = 16
+    max_workers = max(1, min(max_workers, 32))
 
     allowed_folders = {"inbox", "junkemail", "deleteditems", "trash"}
     folders: list[str] = []
@@ -449,116 +458,286 @@ def api_purge_emails_batch() -> Any:
     if not folders:
         folders = ["inbox", "junkemail"]
 
+    # 一次性构建分组代理映射，避免多线程或循环内重复查库
+    group_proxy_map: dict[int, str] = {}
+    try:
+        for grp in groups_repo.load_groups():
+            gid = grp.get("id")
+            if gid is not None:
+                group_proxy_map[int(gid)] = str(grp.get("proxy_url") or "")
+    except Exception:
+        group_proxy_map = {}
+
     results: list[dict[str, Any]] = []
-    deleted_total = 0
-    matched_total = 0
+    outlook_tasks: list[dict[str, Any]] = []
     skipped_imap = 0
     failed_accounts = 0
 
-    for account_id in account_ids:
-        account = accounts_repo.get_account_by_id(account_id)
-        if not account:
-            failed_accounts += 1
-            results.append(
-                {
-                    "account_id": account_id,
-                    "success": False,
-                    "error": "账号不存在",
-                }
-            )
-            continue
-
-        email_addr = account.get("email") or ""
-        account_type = (account.get("account_type") or "outlook").strip().lower()
-        if account_type == "imap":
-            skipped_imap += 1
-            results.append(
+    if scope == "all":
+        loaded_accounts = accounts_repo.load_accounts()
+        if not loaded_accounts:
+            return build_error_response("INVALID_PARAM", "当前没有可清理的账号", message_en="No accounts found")
+        total_accounts = len(loaded_accounts)
+        for account in loaded_accounts:
+            account_id = int(account["id"])
+            email_addr = account.get("email") or ""
+            account_type = (account.get("account_type") or "outlook").strip().lower()
+            if account_type == "imap":
+                skipped_imap += 1
+                results.append(
+                    {
+                        "account_id": account_id,
+                        "email": email_addr,
+                        "success": False,
+                        "skipped": True,
+                        "error": "IMAP 邮箱不支持远程删除",
+                    }
+                )
+                continue
+            gid = account.get("group_id")
+            proxy_url = group_proxy_map.get(int(gid), "") if gid is not None else ""
+            outlook_tasks.append(
                 {
                     "account_id": account_id,
                     "email": email_addr,
-                    "success": False,
-                    "skipped": True,
-                    "error": "IMAP 邮箱不支持远程删除",
+                    "client_id": account["client_id"],
+                    "refresh_token": account["refresh_token"],
+                    "proxy_url": proxy_url,
                 }
             )
-            continue
+    elif scope == "group":
+        try:
+            group_id = int(data.get("group_id"))
+        except Exception:
+            return build_error_response("INVALID_PARAM", "group_id 无效", message_en="Invalid group_id")
+        loaded_accounts = accounts_repo.load_accounts(group_id=group_id)
+        if not loaded_accounts:
+            return build_error_response("INVALID_PARAM", "该分组没有可清理的账号", message_en="No accounts in group")
+        total_accounts = len(loaded_accounts)
+        for account in loaded_accounts:
+            account_id = int(account["id"])
+            email_addr = account.get("email") or ""
+            account_type = (account.get("account_type") or "outlook").strip().lower()
+            if account_type == "imap":
+                skipped_imap += 1
+                results.append(
+                    {
+                        "account_id": account_id,
+                        "email": email_addr,
+                        "success": False,
+                        "skipped": True,
+                        "error": "IMAP 邮箱不支持远程删除",
+                    }
+                )
+                continue
+            gid = account.get("group_id")
+            proxy_url = group_proxy_map.get(int(gid), "") if gid is not None else ""
+            outlook_tasks.append(
+                {
+                    "account_id": account_id,
+                    "email": email_addr,
+                    "client_id": account["client_id"],
+                    "refresh_token": account["refresh_token"],
+                    "proxy_url": proxy_url,
+                }
+            )
+    else:
+        try:
+            account_ids = [int(x) for x in raw_ids]
+        except Exception:
+            return build_error_response("INVALID_PARAM", "account_ids 无效", message_en="Invalid account_ids")
+        if not account_ids:
+            return build_error_response("INVALID_PARAM", "请选择账号", message_en="No accounts selected")
+        total_accounts = len(account_ids)
+        for account_id in account_ids:
+            account = accounts_repo.get_account_by_id(account_id)
+            if not account:
+                failed_accounts += 1
+                results.append(
+                    {
+                        "account_id": account_id,
+                        "success": False,
+                        "error": "账号不存在",
+                    }
+                )
+                continue
+            email_addr = account.get("email") or ""
+            account_type = (account.get("account_type") or "outlook").strip().lower()
+            if account_type == "imap":
+                skipped_imap += 1
+                results.append(
+                    {
+                        "account_id": account_id,
+                        "email": email_addr,
+                        "success": False,
+                        "skipped": True,
+                        "error": "IMAP 邮箱不支持远程删除",
+                    }
+                )
+                continue
+            gid = account.get("group_id")
+            proxy_url = group_proxy_map.get(int(gid), "") if gid is not None else ""
+            if not proxy_url and gid is not None:
+                group = groups_repo.get_group_by_id(gid)
+                if group:
+                    proxy_url = group.get("proxy_url", "") or ""
+            outlook_tasks.append(
+                {
+                    "account_id": account_id,
+                    "email": email_addr,
+                    "client_id": account["client_id"],
+                    "refresh_token": account["refresh_token"],
+                    "proxy_url": proxy_url,
+                }
+            )
 
-        proxy_url = ""
-        if account.get("group_id"):
-            group = groups_repo.get_group_by_id(account["group_id"])
-            if group:
-                proxy_url = group.get("proxy_url", "") or ""
+    action_label = f"关键词={keyword}" if mode == "keyword" else "清空全部"
 
-        purge_result = email_delete_service.purge_account_emails(
-            email_addr=email_addr,
-            client_id=account["client_id"],
-            refresh_token=account["refresh_token"],
-            folders=folders,
-            keyword=keyword if mode == "keyword" else None,
-            proxy_url=proxy_url,
-            get_emails_fn=graph_service.get_emails_graph,
-            delete_emails_graph=graph_service.delete_emails_graph,
-            delete_emails_imap=imap_service.delete_emails_imap,
-            imap_server_new=IMAP_SERVER_NEW,
-            imap_server_old=IMAP_SERVER_OLD,
+    def _run_purge_one(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        try:
+            res = email_delete_service.purge_account_emails(
+                email_addr=task["email"],
+                client_id=task["client_id"],
+                refresh_token=task["refresh_token"],
+                folders=folders,
+                keyword=keyword if mode == "keyword" else None,
+                proxy_url=task["proxy_url"],
+                get_emails_fn=graph_service.get_emails_graph,
+                delete_emails_graph=graph_service.delete_emails_graph,
+                delete_emails_imap=imap_service.delete_emails_imap,
+                imap_server_new=IMAP_SERVER_NEW,
+                imap_server_old=IMAP_SERVER_OLD,
+            )
+            return task, res
+        except Exception as exc:
+            return task, {
+                "success": False,
+                "email": task["email"],
+                "matched_count": 0,
+                "deleted_count": 0,
+                "failed_count": 0,
+                "error": str(exc),
+            }
+
+    def _build_final_payload(
+        matched_total: int,
+        deleted_total: int,
+        failed_total: int,
+        final_results: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        summary = {
+            "accounts": total_accounts,
+            "matched": matched_total,
+            "deleted": deleted_total,
+            "failed_accounts": failed_total,
+            "skipped_imap": skipped_imap,
+            "mode": mode,
+            "keyword": keyword if mode == "keyword" else "",
+            "folders": folders,
+            "scope": scope,
+        }
+        message = (
+            f"清理完成：共 {total_accounts} 个账号，匹配 {matched_total} 封，删除 {deleted_total} 封"
+            + (f"，跳过 IMAP {skipped_imap} 个" if skipped_imap else "")
+            + (f"，失败账号 {failed_total} 个" if failed_total else "")
         )
+        return {
+            "success": True,
+            "message": message,
+            "message_en": f"Purge done: {total_accounts} accounts, matched {matched_total}, deleted {deleted_total}",
+            "summary": summary,
+            "results": final_results,
+        }
 
+    def _finalize_one(
+        task: dict[str, Any],
+        purge_result: dict[str, Any],
+    ) -> tuple[int, int, bool, dict[str, Any]]:
+        account_id = task["account_id"]
+        email_addr = task["email"]
         new_rt = purge_result.get("new_refresh_token")
         if new_rt:
             accounts_repo.update_refresh_token_if_changed(account_id, str(new_rt))
 
         matched = int(purge_result.get("matched_count") or 0)
         deleted = int(purge_result.get("deleted_count") or 0)
-        matched_total += matched
-        deleted_total += deleted
-        if not purge_result.get("success"):
-            failed_accounts += 1
+        ok = bool(purge_result.get("success"))
 
-        results.append(
-            {
-                "account_id": account_id,
-                "email": email_addr,
-                "success": bool(purge_result.get("success")),
-                "matched_count": matched,
-                "deleted_count": deleted,
-                "failed_count": int(purge_result.get("failed_count") or 0),
-                "method": purge_result.get("method"),
-                "error": purge_result.get("error"),
-            }
-        )
-
-        action_label = f"关键词={keyword}" if mode == "keyword" else "清空全部"
+        item = {
+            "account_id": account_id,
+            "email": email_addr,
+            "success": ok,
+            "matched_count": matched,
+            "deleted_count": deleted,
+            "failed_count": int(purge_result.get("failed_count") or 0),
+            "method": purge_result.get("method"),
+            "error": purge_result.get("error"),
+        }
         log_audit(
             "delete",
             "email",
             email_addr,
             f"批量清理邮件（{action_label}）匹配 {matched} 封，删除 {deleted} 封",
         )
+        return matched, deleted, ok, item
 
-    summary = {
-        "accounts": len(account_ids),
-        "matched": matched_total,
-        "deleted": deleted_total,
-        "failed_accounts": failed_accounts,
-        "skipped_imap": skipped_imap,
-        "mode": mode,
-        "keyword": keyword if mode == "keyword" else "",
-        "folders": folders,
-    }
-    message = (
-        f"清理完成：匹配 {matched_total} 封，删除 {deleted_total} 封"
-        + (f"，跳过 IMAP {skipped_imap} 个" if skipped_imap else "")
-        + (f"，失败账号 {failed_accounts} 个" if failed_accounts else "")
-    )
-    return jsonify(
-        {
-            "success": True,
-            "message": message,
-            "message_en": f"Purge done: matched {matched_total}, deleted {deleted_total}",
-            "summary": summary,
-            "results": results,
-        }
-    )
+    if use_stream:
+        def _sse_generate():
+            matched_total = 0
+            deleted_total = 0
+            failed_total = failed_accounts
+            processed = len(results)
+            final_results = list(results)
+
+            yield f"data: {json.dumps({'type': 'start', 'total': total_accounts, 'processed': processed, 'deleted': 0, 'matched': 0}, ensure_ascii=False)}\n\n"
+
+            if outlook_tasks:
+                workers = min(max_workers, len(outlook_tasks))
+                last_emit = time.monotonic()
+                with ThreadPoolExecutor(max_workers=workers) as executor:
+                    futures = [executor.submit(_run_purge_one, t) for t in outlook_tasks]
+                    for fut in as_completed(futures):
+                        task, purge_result = fut.result()
+                        matched, deleted, ok, item = _finalize_one(task, purge_result)
+                        matched_total += matched
+                        deleted_total += deleted
+                        if not ok:
+                            failed_total += 1
+                        processed += 1
+                        final_results.append(item)
+
+                        now = time.monotonic()
+                        if processed == total_accounts or (now - last_emit) >= 0.25:
+                            last_emit = now
+                            yield f"data: {json.dumps({'type': 'progress', 'total': total_accounts, 'processed': processed, 'matched': matched_total, 'deleted': deleted_total, 'failed_accounts': failed_total}, ensure_ascii=False)}\n\n"
+
+            payload = _build_final_payload(matched_total, deleted_total, failed_total, final_results)
+            payload["type"] = "complete"
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+        return Response(
+            stream_with_context(_sse_generate()),
+            mimetype="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    matched_total = 0
+    deleted_total = 0
+    failed_total = failed_accounts
+    if outlook_tasks:
+        workers = min(max_workers, len(outlook_tasks))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [executor.submit(_run_purge_one, t) for t in outlook_tasks]
+            for fut in as_completed(futures):
+                task, purge_result = fut.result()
+                matched, deleted, ok, item = _finalize_one(task, purge_result)
+                matched_total += matched
+                deleted_total += deleted
+                if not ok:
+                    failed_total += 1
+                results.append(item)
+
+    return jsonify(_build_final_payload(matched_total, deleted_total, failed_total, results))
 
 
 @login_required

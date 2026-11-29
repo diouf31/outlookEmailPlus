@@ -4551,12 +4551,13 @@ ${details}
         }
 
         function showBatchPurgeByKeywordModal() {
-            if (selectedAccountIds.size === 0) {
-                showToast(translateAppTextLocal('请先选择邮箱账号'), 'error');
-                return;
-            }
             const input = document.getElementById('batchPurgeKeywordInput');
             if (input) input.value = '';
+            const allScopeCb = document.getElementById('batchPurgeKeywordAllScope');
+            if (allScopeCb) {
+                // 若未勾选任何账号，默认勾选“全部邮箱”
+                allScopeCb.checked = selectedAccountIds.size === 0;
+            }
             const modal = document.getElementById('batchPurgeKeywordModal');
             if (modal) modal.classList.add('show');
             if (input) input.focus();
@@ -4573,11 +4574,23 @@ ${details}
                 showToast(translateAppTextLocal('请输入关键词'), 'error');
                 return;
             }
-            if (!confirm(translateAppTextLocal(`确定删除选中邮箱中包含「${keyword}」的邮件吗？此操作不可恢复！`))) {
+            const useAllScope = Boolean(document.getElementById('batchPurgeKeywordAllScope')?.checked);
+            if (!useAllScope && selectedAccountIds.size === 0) {
+                showToast(translateAppTextLocal('请先选择邮箱账号'), 'error');
+                return;
+            }
+            const scopeTip = useAllScope
+                ? translateAppTextLocal(`确定删除当前用户全部邮箱中包含「${keyword}」的邮件吗？此操作不可恢复！`)
+                : translateAppTextLocal(`确定删除选中邮箱中包含「${keyword}」的邮件吗？此操作不可恢复！`);
+            if (!confirm(scopeTip)) {
                 return;
             }
             hideBatchPurgeKeywordModal();
-            await batchPurgeSelectedEmails({ mode: 'keyword', keyword });
+            await batchPurgeSelectedEmails({
+                mode: 'keyword',
+                keyword,
+                scope: useAllScope ? 'all' : 'selected',
+            });
         }
 
         function showBatchPurgeAllEmailsConfirm() {
@@ -4589,23 +4602,41 @@ ${details}
             if (!confirm(translateAppTextLocal(`确定清空选中的 ${count} 个邮箱的收件箱和垃圾箱全部邮件吗？此操作不可恢复！`))) {
                 return;
             }
-            batchPurgeSelectedEmails({ mode: 'all' });
+            batchPurgeSelectedEmails({ mode: 'all', scope: 'selected' });
         }
 
-        async function batchPurgeSelectedEmails({ mode, keyword = '' }) {
-            const accountIds = Array.from(selectedAccountIds);
-            if (accountIds.length === 0) {
+        async function showPurgeAllUserEmailsConfirm() {
+            let totalCount = 0;
+            try {
+                const resp = await fetch('/api/accounts?page=1&page_size=50');
+                const data = await resp.json();
+                if (data && data.success && data.pagination) {
+                    totalCount = Number(data.pagination.total_count || 0);
+                }
+            } catch (e) { /* ignore */ }
+
+            if (totalCount <= 0) {
+                showToast(translateAppTextLocal('当前没有可清理的账号'), 'error');
+                return;
+            }
+            if (!confirm(translateAppTextLocal(`确定清空当前用户全部 ${totalCount} 个邮箱的收件箱和垃圾箱邮件吗？（不限每页1000个，多线程并发清理）此操作不可恢复！`))) {
+                return;
+            }
+            await batchPurgeSelectedEmails({ mode: 'all', scope: 'all' });
+        }
+
+        async function batchPurgeSelectedEmails({ mode, keyword = '', scope = 'selected' }) {
+            const accountIds = scope === 'selected' ? Array.from(selectedAccountIds) : [];
+            if (scope === 'selected' && accountIds.length === 0) {
                 showToast(translateAppTextLocal('请先选择邮箱账号'), 'error');
                 return;
             }
 
             const toastId = 'batch-purge-toast-' + Date.now();
-            showPersistentToast(
-                toastId,
-                mode === 'keyword'
-                    ? `${translateAppTextLocal('正在按关键词删除邮件')}…`
-                    : `${translateAppTextLocal('正在清空邮件')}…`
-            );
+            const actionText = mode === 'keyword'
+                ? translateAppTextLocal('正在按关键词删除邮件')
+                : translateAppTextLocal('正在清空邮件');
+            showPersistentToast(toastId, `${actionText}…`);
 
             try {
                 const response = await fetch('/api/emails/purge-batch', {
@@ -4613,22 +4644,60 @@ ${details}
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         account_ids: accountIds,
+                        scope,
                         mode,
                         keyword: keyword || undefined,
                         folders: ['inbox', 'junkemail'],
+                        stream: true,
                     }),
                 });
-                const data = await response.json();
+
+                const contentType = (response.headers.get('content-type') || '').toLowerCase();
+                let finalData = null;
+
+                if (response.ok && response.body && contentType.includes('text/event-stream')) {
+                    const reader = response.body.getReader();
+                    const decoder = new TextDecoder();
+                    let buffer = '';
+                    let streamDone = false;
+
+                    while (!streamDone) {
+                        const { done, value } = await reader.read();
+                        if (done) break;
+                        buffer += decoder.decode(value, { stream: true });
+                        const lines = buffer.split('\n');
+                        buffer = lines.pop();
+
+                        for (const line of lines) {
+                            if (!line.startsWith('data: ')) continue;
+                            let ev;
+                            try { ev = JSON.parse(line.slice(6)); } catch (_e) { continue; }
+                            if (ev.type === 'start' || ev.type === 'progress') {
+                                updatePersistentToast(
+                                    toastId,
+                                    `${actionText} ${ev.processed || 0} / ${ev.total || 0}（已删 ${ev.deleted || 0} 封）…`
+                                );
+                            } else if (ev.type === 'complete') {
+                                finalData = ev;
+                                streamDone = true;
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    finalData = await response.json();
+                }
+
                 dismissPersistentToast(toastId);
 
-                if (!data.success) {
-                    handleApiError(data, mode === 'keyword' ? '按关键词删除失败' : '清空邮件失败');
+                if (!finalData || !finalData.success) {
+                    handleApiError(finalData || {}, mode === 'keyword' ? '按关键词删除失败' : '清空邮件失败');
                     return;
                 }
 
-                const summary = data.summary || {};
-                let msg = pickApiMessage(data, data.message, 'Purge completed');
-                if (summary.skipped_imap) {
+                const summary = finalData.summary || {};
+                let msg = pickApiMessage(finalData, finalData.message, 'Purge completed');
+                if (summary.skipped_imap && !msg.includes('IMAP')) {
                     msg += `（${translateAppTextLocal('已跳过 IMAP')} ${summary.skipped_imap}）`;
                 }
                 showToast(msg, summary.failed_accounts ? 'warning' : 'success');
