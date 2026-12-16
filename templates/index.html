@@ -215,7 +215,8 @@
                         </div>
                         <div style="padding:6px 12px;border-bottom:1px solid var(--border-light);display:flex;align-items:center;gap:8px;font-size:0.78rem;flex-shrink:0;">
                             <label style="color:var(--text-muted);font-weight:500;">排序：</label>
-                            <button class="btn btn-sm sort-btn active" data-sort="refresh_time" onclick="sortAccounts('refresh_time')">🕐 刷新时间</button>
+                            <button class="btn btn-sm sort-btn active" data-sort="import" onclick="sortAccounts('import')">📥 导入顺序</button>
+                            <button class="btn btn-sm sort-btn" data-sort="refresh_time" onclick="sortAccounts('refresh_time')">🕐 刷新时间</button>
                             <button class="btn btn-sm sort-btn" data-sort="email" onclick="sortAccounts('email')">📧 邮箱名</button>
                             <div style="margin-left:auto;display:flex;align-items:center;gap:4px;">
                                 <button class="btn btn-sm btn-ghost" onclick="showPurgeAllUserEmailsConfirm()" title="清空当前分组或全部邮箱的所有邮件（不限每页1000个）" style="font-size:0.72rem;padding:2px 8px;">清空全部邮件</button>

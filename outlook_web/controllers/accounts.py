@@ -185,7 +185,7 @@ def api_get_accounts() -> Any:
     page = request.args.get("page", default=1, type=int) or 1
     page_size = request.args.get("page_size", default=50, type=int) or 50
     search = (request.args.get("search", type=str) or "").strip()
-    sort_by = (request.args.get("sort_by", type=str) or "refresh_time").strip().lower()
+    sort_by = (request.args.get("sort_by", type=str) or "import").strip().lower()
     sort_order = (request.args.get("sort_order", type=str) or "asc").strip().lower()
 
     if page < 1:
@@ -193,8 +193,8 @@ def api_get_accounts() -> Any:
     if page_size not in ACCOUNT_PAGE_SIZE_ALLOWED:
         # 兼容旧客户端：裁剪到最近的允许值
         page_size = min(ACCOUNT_PAGE_SIZE_ALLOWED, key=lambda size: abs(size - int(page_size or 50)))
-    if sort_by not in {"refresh_time", "email"}:
-        sort_by = "refresh_time"
+    if sort_by not in {"import", "refresh_time", "email"}:
+        sort_by = "import"
     if sort_order not in {"asc", "desc"}:
         sort_order = "asc"
 

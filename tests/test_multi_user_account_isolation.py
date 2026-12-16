@@ -100,6 +100,23 @@ class MultiUserAccountIsolationTests(unittest.TestCase):
             self.assertEqual(imported, 0)
             self.assertGreaterEqual(failed, 1)
 
+    def test_default_list_order_follows_import_order(self):
+        emails = [f"order-{name}@example.com" for name in ("c", "a", "b")]
+        with self.app.test_client() as client:
+            self._login(client, "admin")
+            for email in emails:
+                resp = self._import_line(client, email, self.admin_group_id)
+                self.assertTrue((resp.get_json() or {}).get("success"), resp.get_json())
+
+            resp = client.get(f"/api/accounts?group_id={self.admin_group_id}&page_size=1000&search=order-")
+            listed = [a["email"] for a in resp.get_json()["accounts"]]
+            self.assertEqual(listed, emails)
+
+            resp = client.get(
+                f"/api/accounts?group_id={self.admin_group_id}&page_size=1000&search=order-&sort_by=import&sort_order=desc"
+            )
+            self.assertEqual([a["email"] for a in resp.get_json()["accounts"]], list(reversed(emails)))
+
     def test_page_size_allows_100_500_1000(self):
         with self.app.test_client() as client:
             self._login(client, "admin")

@@ -386,7 +386,7 @@
         }
 
         // 排序相关变量
-        let currentSortBy = 'refresh_time';
+        let currentSortBy = 'import';
         let currentSortOrder = 'asc';
 
         // 账号列表分页状态
@@ -439,7 +439,8 @@
             if (!mailboxResumeReady) return;
             const payload = {
                 groupId: currentGroupId || null,
-                sortBy: currentSortBy === 'email' ? 'email' : 'refresh_time',
+                sortVer: 2,
+                sortBy: ['email', 'refresh_time'].includes(currentSortBy) ? currentSortBy : 'import',
                 sortOrder: currentSortOrder === 'desc' ? 'desc' : 'asc',
                 page: Math.max(1, Number(currentAccountPage) || 1),
                 pageSize: getAccountPageSize(),
@@ -465,7 +466,11 @@
                 return;
             }
 
-            if (saved.sortBy === 'email' || saved.sortBy === 'refresh_time') {
+            // 旧版本默认值是 refresh_time，不代表用户主动选择，统一回到导入顺序
+            if (saved.sortVer !== 2 && saved.sortBy === 'refresh_time') {
+                saved.sortBy = 'import';
+            }
+            if (['import', 'email', 'refresh_time'].includes(saved.sortBy)) {
                 currentSortBy = saved.sortBy;
             }
             if (saved.sortOrder === 'asc' || saved.sortOrder === 'desc') {
@@ -723,7 +728,7 @@
                 currentSortOrder = currentSortOrder === 'asc' ? 'desc' : 'asc';
             } else {
                 currentSortBy = sortBy;
-                currentSortOrder = sortBy === 'refresh_time' ? 'asc' : 'asc';
+                currentSortOrder = 'asc';
             }
 
             // 更新按钮状态

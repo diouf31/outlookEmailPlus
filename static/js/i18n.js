@@ -222,6 +222,7 @@
         '排序：': 'Sort:',
         '刷新时间': 'Refresh Time',
         '🕐 刷新时间': '🕐 Refresh Time',
+        '📥 导入顺序': '📥 Import Order',
         '📧 邮箱名': '📧 Email',
         '上次刷新时间': 'Last refresh time',
         '成功账号数': 'Successful accounts',

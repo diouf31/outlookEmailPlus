@@ -212,16 +212,20 @@ def _build_account_list_where(
 
 
 def _build_account_list_order(sort_by: str, sort_order: str) -> str:
-    normalized_sort_by = str(sort_by or "refresh_time").strip().lower()
+    normalized_sort_by = str(sort_by or "import").strip().lower()
     normalized_sort_order = "DESC" if str(sort_order or "").strip().lower() == "desc" else "ASC"
 
     if normalized_sort_by == "email":
-        return f"ORDER BY LOWER(COALESCE(a.email, '')) {normalized_sort_order}, a.id DESC"
+        return f"ORDER BY LOWER(COALESCE(a.email, '')) {normalized_sort_order}, a.id ASC"
 
-    return (
-        "ORDER BY CASE WHEN COALESCE(a.last_refresh_at, '') = '' THEN 1 ELSE 0 END ASC, "
-        f"a.last_refresh_at {normalized_sort_order}, a.id DESC"
-    )
+    if normalized_sort_by == "refresh_time":
+        return (
+            "ORDER BY CASE WHEN COALESCE(a.last_refresh_at, '') = '' THEN 1 ELSE 0 END ASC, "
+            f"a.last_refresh_at {normalized_sort_order}, a.id ASC"
+        )
+
+    # 导入顺序：先导入的在上面（id 即写入顺序）
+    return f"ORDER BY a.id {normalized_sort_order}"
 
 
 def load_accounts_page(
@@ -231,7 +235,7 @@ def load_accounts_page(
     page_size: int = 50,
     search: str = "",
     tag_ids: Optional[List[int]] = None,
-    sort_by: str = "refresh_time",
+    sort_by: str = "import",
     sort_order: str = "asc",
 ) -> Tuple[List[Dict[str, Any]], int, int]:
     """按条件分页加载账号列表，保留 load_accounts 的全量语义给后台流程使用。"""
