@@ -402,6 +402,7 @@ ALLOW_LOGIN_PASSWORD_CHANGE=false
 ## 项目文档
 
 - [注册与邮箱池接口文档](./docs/API/注册与邮箱池接口文档.md)
+- [凭据直传取件接口](./docs/API/凭据直传取件接口.md)
 - [Registration Worker and Mail Pool API](./docs/API/registration-mail-pool-api.en.md)
 - [临时邮箱 Provider 插件接入说明](./docs/plugins/临时邮箱Provider插件接入说明.md)
 - [临时邮箱 Provider 插件接入提示词](./docs/plugins/临时邮箱Provider插件接入提示词.md)

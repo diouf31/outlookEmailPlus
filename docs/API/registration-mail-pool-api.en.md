@@ -22,11 +22,13 @@ Current contract:
 
 ## Authentication and Access Rules
 
-All `/api/external/*` endpoints require:
+Except for `GET/POST /api/external/fetch`, all other `/api/external/*` endpoints require:
 
 ```text
 X-API-Key: YOUR_API_KEY
 ```
+
+`/api/external/fetch` reads mail from a submitted Outlook credential line. It does not require `X-API-Key`, and the account does not need to be imported first.
 
 Two key models are supported:
 
@@ -91,6 +93,7 @@ Time fields use ISO 8601, for example:
 
 | Endpoint | Purpose | Recommended |
 | --- | --- | --- |
+| `GET/POST /api/external/fetch` | fetch mail by submitting the full credential line, no API key | Common |
 | `GET /api/external/messages` | list message summaries | Optional |
 | `GET /api/external/messages/latest` | get the latest matching message | Yes |
 | `GET /api/external/messages/{message_id}` | get message details | Optional |

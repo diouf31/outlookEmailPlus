@@ -213,16 +213,18 @@
                         <div class="column-search">
                             <input type="text" id="globalSearch" placeholder="搜索邮箱地址…" autocomplete="off">
                         </div>
-                        <div style="padding:6px 12px;border-bottom:1px solid var(--border-light);display:flex;align-items:center;gap:8px;font-size:0.78rem;flex-shrink:0;">
+                        <div style="padding:6px 12px;border-bottom:1px solid var(--border-light);display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:0.78rem;flex-shrink:0;">
                             <label style="color:var(--text-muted);font-weight:500;">排序：</label>
                             <button class="btn btn-sm sort-btn active" data-sort="import" onclick="sortAccounts('import')">📥 导入顺序</button>
                             <button class="btn btn-sm sort-btn" data-sort="refresh_time" onclick="sortAccounts('refresh_time')">🕐 刷新时间</button>
                             <button class="btn btn-sm sort-btn" data-sort="email" onclick="sortAccounts('email')">📧 邮箱名</button>
-                            <div style="margin-left:auto;display:flex;align-items:center;gap:4px;">
-                                <button class="btn btn-sm btn-ghost" onclick="showPurgeAllUserEmailsConfirm()" title="清空当前分组或全部邮箱的所有邮件（不限每页1000个）" style="font-size:0.72rem;padding:2px 8px;">清空全部邮件</button>
-                                <button class="btn btn-sm btn-danger" onclick="showDeleteAllAccountsConfirm()" title="删除当前用户的全部邮箱" style="font-size:0.72rem;padding:2px 8px;">删除全部</button>
-                                <input type="checkbox" id="selectAllCheckbox" onclick="toggleSelectAll()" style="cursor:pointer;">
-                                <label for="selectAllCheckbox" style="font-size:0.72rem;color:var(--text-muted);cursor:pointer;">全选</label>
+                            <div style="margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px;">
+                                <button class="btn btn-sm btn-ghost" onclick="showPurgeAllUserEmailsConfirm()" title="清空当前分组或全部邮箱的所有邮件（不限每页1000个）" style="font-size:0.72rem;padding:2px 8px;white-space:nowrap;">清空全部邮件</button>
+                                <button class="btn btn-sm btn-danger" onclick="showDeleteAllAccountsConfirm()" title="删除当前用户的全部邮箱" style="font-size:0.72rem;padding:2px 8px;white-space:nowrap;">删除全部</button>
+                                <span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex-shrink:0;">
+                                    <input type="checkbox" id="selectAllCheckbox" onclick="toggleSelectAll()" style="cursor:pointer;">
+                                    <label for="selectAllCheckbox" style="font-size:0.72rem;color:var(--text-muted);cursor:pointer;white-space:nowrap;">全选</label>
+                                </span>
                             </div>
                         </div>
                         <div id="tagFilterContainer" style="padding:6px 12px;border-bottom:1px solid var(--border-light);display:none;flex-wrap:wrap;gap:6px;"></div>

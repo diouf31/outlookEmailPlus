@@ -632,7 +632,8 @@
 
                     function onMouseMove(ev) {
                         const delta = ev.clientX - startX;
-                        const newWidth = Math.max(120, Math.min(startWidth + delta, 500));
+                        const maxWidth = Math.max(500, Math.round(window.innerWidth * 0.6));
+                        const newWidth = Math.max(120, Math.min(startWidth + delta, maxWidth));
                         leftPanel.style.width = newWidth + 'px';
                         updateAccountPanelDensity();
                     }

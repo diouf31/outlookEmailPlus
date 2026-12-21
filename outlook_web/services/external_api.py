@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr, parsedate_to_datetime
@@ -176,6 +177,53 @@ def _format_datetime(dt: Optional[datetime], fallback: str = "") -> tuple[str, i
         return (dt.isoformat().replace("+00:00", "Z"), int(dt.timestamp()))
     except Exception:
         return (fallback or "", 0)
+
+
+_EMAIL_ADDR_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def parse_outlook_oauth_line(line: str) -> Dict[str, str]:
+    """解析凭据直传行。
+
+    4 段：邮箱----密码----client_id----refresh_token
+    6 段：邮箱----密码----client_id----refresh_token----辅助邮箱----辅助密码
+    refresh_token 本身也可能含 ----；仅当倒数第二段像邮箱时，才把最后两段当作辅助凭据。
+    """
+    text = str(line or "").strip()
+    if not text:
+        raise InvalidParamError("账号数据不能为空")
+
+    parts = text.split("----")
+    if len(parts) < 4:
+        raise InvalidParamError("格式应为：邮箱----密码----client_id----refresh_token")
+
+    email_addr = (parts[0] or "").strip()
+    password = parts[1] if len(parts) > 1 else ""
+    client_id = (parts[2] or "").strip()
+    aux_email = ""
+    aux_password = ""
+    if len(parts) >= 6 and _EMAIL_ADDR_RE.match((parts[-2] or "").strip()):
+        refresh_token = "----".join(parts[3:-2]).strip()
+        aux_email = (parts[-2] or "").strip()
+        aux_password = parts[-1] or ""
+    else:
+        refresh_token = "----".join(parts[3:]).strip()
+
+    if not email_addr or "@" not in email_addr:
+        raise InvalidParamError("邮箱地址无效", data={"email": email_addr})
+    if not client_id:
+        raise InvalidParamError("client_id 不能为空")
+    if not refresh_token:
+        raise InvalidParamError("refresh_token 不能为空")
+
+    return {
+        "email": email_addr,
+        "password": password,
+        "client_id": client_id,
+        "refresh_token": refresh_token,
+        "aux_email": aux_email,
+        "aux_password": aux_password,
+    }
 
 
 def _extract_email_address(value: str) -> str:
@@ -583,6 +631,225 @@ def list_messages_for_external(
             "imap_old": imap_old_result.get("error"),
         },
     )
+
+
+def list_messages_with_oauth_credentials(
+    *,
+    email_addr: str,
+    client_id: str,
+    refresh_token: str,
+    folder: str = "inbox",
+    skip: int = 0,
+    top: int = 20,
+) -> Tuple[List[Dict[str, Any]], str, str]:
+    """用调用方传入的 OAuth 凭据读信，不依赖系统内已导入账号。"""
+    folder = (folder or "inbox").strip().lower() or "inbox"
+    skip = max(0, int(skip or 0))
+    top = max(1, min(int(top or 20), 50))
+
+    graph_result = graph_service.get_emails_graph(
+        client_id,
+        refresh_token,
+        folder=folder,
+        skip=skip,
+        top=top,
+        proxy_url="",
+    )
+    new_refresh_token = str(graph_result.get("new_refresh_token") or "").strip()
+    if graph_result.get("success"):
+        emails = [
+            _build_message_summary(email_addr, e, method="Graph API")
+            for e in (graph_result.get("emails") or [])
+        ]
+        return emails, "Graph API", new_refresh_token
+
+    graph_error = graph_result.get("error")
+    if isinstance(graph_error, dict) and graph_error.get("type") in (
+        "ProxyError",
+        "ConnectionError",
+    ):
+        raise ProxyError("代理连接失败", data=graph_error)
+
+    imap_new_result = imap_service.get_emails_imap_with_server(
+        email_addr,
+        client_id,
+        refresh_token,
+        folder,
+        skip,
+        top,
+        IMAP_SERVER_NEW,
+    )
+    if imap_new_result.get("success"):
+        emails = [
+            _build_message_summary(email_addr, e, method="IMAP (New)")
+            for e in (imap_new_result.get("emails") or [])
+        ]
+        return emails, "IMAP (New)", new_refresh_token
+
+    imap_old_result = imap_service.get_emails_imap_with_server(
+        email_addr,
+        client_id,
+        refresh_token,
+        folder,
+        skip,
+        top,
+        IMAP_SERVER_OLD,
+    )
+    if imap_old_result.get("success"):
+        emails = [
+            _build_message_summary(email_addr, e, method="IMAP (Old)")
+            for e in (imap_old_result.get("emails") or [])
+        ]
+        return emails, "IMAP (Old)", new_refresh_token
+
+    raise UpstreamReadFailedError(
+        "Graph/IMAP 均读取失败",
+        data={
+            "graph": graph_error,
+            "imap_new": imap_new_result.get("error"),
+            "imap_old": imap_old_result.get("error"),
+        },
+    )
+
+
+def get_message_detail_with_oauth_credentials(
+    *,
+    email_addr: str,
+    client_id: str,
+    refresh_token: str,
+    message_id: str,
+    folder: str = "inbox",
+) -> Dict[str, Any]:
+    """用调用方传入的 OAuth 凭据读取单封邮件详情。"""
+    folder = (folder or "inbox").strip().lower() or "inbox"
+
+    detail = graph_service.get_email_detail_graph(client_id, refresh_token, message_id, "")
+    method_label = "Graph API"
+    graph_raw_content = None
+    if detail:
+        graph_raw_content = graph_service.get_email_raw_graph(client_id, refresh_token, message_id, "")
+    if not detail:
+        detail = imap_service.get_email_detail_imap_with_server(
+            email_addr,
+            client_id,
+            refresh_token,
+            message_id,
+            folder,
+            IMAP_SERVER_NEW,
+        )
+        method_label = "IMAP (New)"
+
+    if not detail:
+        detail = imap_service.get_email_detail_imap_with_server(
+            email_addr,
+            client_id,
+            refresh_token,
+            message_id,
+            folder,
+            IMAP_SERVER_OLD,
+        )
+        method_label = "IMAP (Old)"
+
+    if not detail:
+        raise MailNotFoundError("未找到邮件详情", data={"email": email_addr, "message_id": message_id})
+
+    created_at_raw = ""
+    timestamp = 0
+    created_at = ""
+
+    if "body" in detail and isinstance(detail.get("body"), dict):
+        body_obj = detail.get("body") or {}
+        body_type = str(body_obj.get("contentType") or "text").lower()
+        body_content = str(body_obj.get("content") or "")
+
+        html_content = body_content if body_type == "html" else ""
+        content = body_content if body_type == "text" else extract_email_text({"body_html": html_content})
+        raw_content = str(graph_raw_content or body_content)
+
+        from_address = (detail.get("from") or {}).get("emailAddress", {}).get("address", "")
+        to_address = ",".join([r.get("emailAddress", {}).get("address", "") for r in (detail.get("toRecipients") or [])])
+        created_at_raw = str(detail.get("receivedDateTime") or "")
+        subject = str(detail.get("subject") or "")
+    else:
+        content = str(detail.get("body") or "")
+        html_content = ""
+        raw_content = str(detail.get("raw_content") or content)
+        from_address = _extract_email_address(str(detail.get("from") or ""))
+        to_address = str(detail.get("to") or "")
+        created_at_raw = str(detail.get("date") or "")
+        subject = str(detail.get("subject") or "")
+
+    created_at, timestamp = _format_datetime(_parse_datetime(created_at_raw), created_at_raw)
+
+    return {
+        "id": message_id,
+        "email_address": email_addr,
+        "from_address": _extract_email_address(from_address),
+        "to_address": to_address,
+        "subject": subject,
+        "content": content,
+        "html_content": html_content,
+        "raw_content": raw_content,
+        "timestamp": timestamp,
+        "created_at": created_at,
+        "has_html": bool(html_content),
+        "method": method_label,
+    }
+
+
+def fetch_mailbox_by_oauth_line(
+    line: str,
+    *,
+    folder: str = "inbox",
+    skip: int = 0,
+    top: int = 20,
+) -> Dict[str, Any]:
+    parsed = parse_outlook_oauth_line(line)
+    email_addr = parsed["email"]
+    client_id = parsed["client_id"]
+    refresh_token = parsed["refresh_token"]
+
+    emails, method, new_refresh_token = list_messages_with_oauth_credentials(
+        email_addr=email_addr,
+        client_id=client_id,
+        refresh_token=refresh_token,
+        folder=folder,
+        skip=skip,
+        top=top,
+    )
+    active_token = new_refresh_token or refresh_token
+
+    latest = None
+    if emails:
+        latest_id = str(emails[0].get("id") or "")
+        if latest_id:
+            try:
+                latest = get_message_detail_with_oauth_credentials(
+                    email_addr=email_addr,
+                    client_id=client_id,
+                    refresh_token=active_token,
+                    message_id=latest_id,
+                    folder=folder,
+                )
+            except ExternalApiError:
+                latest = None
+
+    if new_refresh_token:
+        account = accounts_repo.get_account_by_email(email_addr)
+        if account and account.get("id") is not None:
+            accounts_repo.update_refresh_token_if_changed(int(account["id"]), new_refresh_token)
+
+    data: Dict[str, Any] = {
+        "email": email_addr,
+        "count": len(emails),
+        "emails": emails,
+        "latest": latest,
+        "method": method,
+        "folder": (folder or "inbox").strip().lower() or "inbox",
+    }
+    if new_refresh_token and new_refresh_token != refresh_token:
+        data["new_refresh_token"] = new_refresh_token
+    return data
 
 
 def filter_messages(  # noqa: C901

@@ -1538,3 +1538,91 @@ def api_external_get_probe_status(probe_id: str) -> Any:
             details={"code": "INTERNAL_ERROR", "probe_id": probe_id},
         )
         return jsonify(external_api_service.fail("INTERNAL_ERROR", "服务内部错误")), 500
+
+
+def _read_external_fetch_account_line() -> str:
+    query_account = (request.args.get("account") or "").strip()
+    if query_account:
+        return query_account
+
+    form_account = (request.form.get("account") or "").strip()
+    if form_account:
+        return form_account
+
+    payload = request.get_json(silent=True)
+    if isinstance(payload, dict):
+        for key in ("account", "line", "data"):
+            value = payload.get(key)
+            if value:
+                return str(value).strip()
+
+    raw = (request.get_data(as_text=True) or "").strip()
+    if raw and "----" in raw:
+        return raw
+    return ""
+
+
+def _read_external_fetch_int(name: str, default: int) -> int:
+    raw = request.args.get(name)
+    if raw is None and request.form:
+        raw = request.form.get(name)
+    if raw is None:
+        payload = request.get_json(silent=True)
+        if isinstance(payload, dict) and name in payload:
+            raw = payload.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        return int(raw)
+    except Exception:
+        raise external_api_service.InvalidParamError(f"{name} 参数无效")
+
+
+@external_api_guards()
+def api_external_fetch_by_account() -> Any:
+    """凭据直传取件：无需 API Key，也无需事先导入账号。"""
+    email_addr = ""
+    try:
+        line = _read_external_fetch_account_line()
+        folder = (request.args.get("folder") or request.form.get("folder") or "").strip()
+        payload = request.get_json(silent=True) if request.is_json else None
+        if not folder and isinstance(payload, dict):
+            folder = str(payload.get("folder") or "").strip()
+        folder = folder or "inbox"
+        skip = _read_external_fetch_int("skip", 0)
+        top = _read_external_fetch_int("top", 20)
+
+        parsed = external_api_service.parse_outlook_oauth_line(line)
+        email_addr = parsed["email"]
+        result = external_api_service.fetch_mailbox_by_oauth_line(
+            line,
+            folder=folder,
+            skip=skip,
+            top=top,
+        )
+        external_api_service.audit_external_api_access(
+            action="external_api_access",
+            email_addr=email_addr,
+            endpoint="/api/external/fetch",
+            status="ok",
+            details={"method": result.get("method"), "count": result.get("count"), "auth": "credential_line"},
+        )
+        return jsonify(external_api_service.ok(result))
+    except external_api_service.ExternalApiError as exc:
+        external_api_service.audit_external_api_access(
+            action="external_api_access",
+            email_addr=email_addr or "",
+            endpoint="/api/external/fetch",
+            status="error",
+            details={"code": exc.code, "auth": "credential_line"},
+        )
+        return _external_error_response(exc)
+    except Exception:
+        external_api_service.audit_external_api_access(
+            action="external_api_access",
+            email_addr=email_addr or "",
+            endpoint="/api/external/fetch",
+            status="error",
+            details={"code": "INTERNAL_ERROR", "auth": "credential_line"},
+        )
+        return jsonify(external_api_service.fail("INTERNAL_ERROR", "服务内部错误")), 500

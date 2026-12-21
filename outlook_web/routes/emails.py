@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from typing import Callable, Optional
+
 from flask import Blueprint
 
 from outlook_web.controllers import emails as emails_controller
 
 
-def create_blueprint() -> Blueprint:
+def create_blueprint(csrf_exempt: Optional[Callable] = None) -> Blueprint:
     """创建 emails Blueprint"""
     bp = Blueprint("emails", __name__)
     bp.add_url_rule(
@@ -74,5 +76,13 @@ def create_blueprint() -> Blueprint:
         "/api/external/probe/<probe_id>",
         view_func=emails_controller.api_external_get_probe_status,
         methods=["GET"],
+    )
+    fetch_view = emails_controller.api_external_fetch_by_account
+    if csrf_exempt is not None:
+        fetch_view = csrf_exempt(fetch_view)
+    bp.add_url_rule(
+        "/api/external/fetch",
+        view_func=fetch_view,
+        methods=["GET", "POST"],
     )
     return bp
